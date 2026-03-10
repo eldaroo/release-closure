@@ -1,0 +1,72 @@
+# Release Closure Agent — configuration template
+# Copy to settings.yaml and fill in secrets
+
+agent:
+  name: "release-closure-agent"
+  log_level: "INFO"                  # DEBUG | INFO | WARNING | ERROR
+  state_db_path: "/data/rca/state.db"
+
+webhook:
+  host: "0.0.0.0"
+  port: 8080
+  secret: "REPLACE_WITH_GITHUB_WEBHOOK_SECRET"  # HMAC-SHA256 secret
+
+github:
+  token: "REPLACE_WITH_GITHUB_PAT"   # needs: repo, workflow, read:org
+  owner: "REPLACE_WITH_ORG_OR_USER"
+  repo: "REPLACE_WITH_REPO_NAME"
+  main_branch: "main"
+  bot_email: "rca-bot@example.com"
+  bot_name: "Release Closure Agent"
+
+claude:
+  api_key: "REPLACE_WITH_ANTHROPIC_API_KEY"
+  model: "claude-opus-4-6"
+  max_tokens: 8192
+  temperature: 0.2                   # low temp for deterministic fixes
+
+nomad:
+  address: "http://127.0.0.1:4646"  # or remote Nomad API address
+  token: ""                          # Nomad ACL token (leave empty if ACL disabled)
+  job_id: "REPLACE_WITH_NOMAD_JOB_ID"
+  namespace: "default"
+  rollback_version_lookback: 3       # how many versions back to consider for rollback
+
+health:
+  production_url: "https://REPLACE_WITH_YOUR_APP_URL"
+  health_endpoint: "/health"
+  smoke_test_routes:
+    - path: "/api/ping"
+      expected_status: 200
+    - path: "/api/version"
+      expected_status: 200
+  timeout_seconds: 10
+  verify_ssl: true
+
+retry:
+  max_retries_per_stage: 5
+  max_identical_fingerprints: 2      # same fingerprint twice → escalate
+  backoff_base_seconds: 30           # exponential backoff base
+  total_time_budget_minutes: 120     # hard time limit per event lifecycle
+
+escalation:
+  # At least one must be configured
+  slack_webhook_url: ""              # optional Slack incoming webhook
+  email_to: ""                       # optional email address
+  email_from: ""
+  smtp_host: ""
+  smtp_port: 587
+  smtp_user: ""
+  smtp_password: ""
+  pagerduty_integration_key: ""      # optional PagerDuty
+
+tdd:
+  test_directory: "tests"            # relative to repo root
+  test_file_prefix: "test_"
+  always_write_test: true            # if false, skip test generation when impossible
+
+git:
+  fix_branch_prefix: "rca/fix"      # branches created by agent: rca/fix-<sha8>-<attempt>
+  commit_message_prefix: "[RCA]"
+  push_to_main: true                 # when true, agent commits directly to main
+                                     # when false, it opens a PR
