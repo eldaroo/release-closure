@@ -3,7 +3,19 @@ import sys
 
 import pytest
 
-from demo.fakes import BROKEN, CI_LOG, FILES, FIXED, GOOD_PATCH, LocalHub, ScriptedModel, diff, make_repo, make_settings
+from demo.fakes import (
+    BROKEN,
+    CI_LOG,
+    FILES,
+    FIXED,
+    GOOD_PATCH,
+    WORKFLOW,
+    LocalHub,
+    ScriptedModel,
+    diff,
+    make_repo,
+    make_settings,
+)
 from release_closure.agent import Agent
 from release_closure.ledger import Ledger
 from release_closure.workspace import TestRun, run_tests, test_problems
@@ -53,6 +65,13 @@ def test_patch_that_fails_the_tests_is_never_proposed(repo, tmp_path):
     assert s.handle() == "escalated"
     assert s.hub.proposals == [] and s.nothing_happened()
     assert "tests still failing" in s.hub.calls[0]
+
+
+def test_a_working_fix_that_also_touches_a_workflow_is_never_proposed(repo, tmp_path):
+    extra = diff(".github/workflows/deploy.yml", WORKFLOW, WORKFLOW + "env: {}\n")
+    s = Setup(repo, tmp_path, GOOD_PATCH + extra, max_attempts=1)
+    assert s.handle() == "escalated"
+    assert s.nothing_happened() and "protected file" in s.hub.calls[0]
 
 
 def test_attempts_are_capped_and_then_a_human_is_called_once(repo, tmp_path):
