@@ -1,0 +1,19 @@
+# Copy to config.toml. Secrets are read from the environment:
+# RCA_WEBHOOK_SECRET, RCA_GITHUB_TOKEN, ANTHROPIC_API_KEY.
+repo = "owner/name"
+clone_path = "/srv/rca/clone"
+main_branch = "main"
+
+allow = ["src/"]      # the model may edit here
+tests_dir = "tests/"  # the model may add new test files here, never edit existing ones
+max_files = 5
+max_changed_lines = 200
+max_attempts = 3      # per failing commit, then a person is called
+
+# This runs code a model wrote. In real use, make it start a container without
+# network access that mounts only the current directory.
+test_command = ["python", "-m", "pytest", "-q", "--junitxml={report}"]
+test_timeout_seconds = 600
+
+state_db = "state.db"
+model = "claude-opus-5-6"

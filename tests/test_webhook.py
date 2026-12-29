@@ -1,161 +1,81 @@
-"""
-Unit tests for the webhook listener — signature validation and event filtering.
-"""
 import hashlib
 import hmac
 import json
-import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from src.queue.event_queue import EventQueue, RawEvent
-from src.webhook.listener import _should_process, create_app
+from demo.fakes import make_settings
+from release_closure.ledger import Ledger
+from release_closure.webhook import MAX_BODY, create_app
+
+SECRET = "a-long-enough-secret"
+SHA = "a" * 40
 
 
-WEBHOOK_SECRET = "test-secret-123"
+@pytest.fixture
+def hook(tmp_path):
+    jobs = []
+    app = create_app(make_settings(tmp_path), SECRET, Ledger(str(tmp_path / "s.db")), lambda *j: jobs.append(j))
+    client = TestClient(app)
+
+    def send(body, signature=None):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        good = "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+        return client.post("/webhook/github", content=body,
+                           headers={"X-Hub-Signature-256": good if signature is None else signature})
+    return send, jobs
 
 
-def _sign(body: bytes, secret: str) -> str:
-    sig = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return f"sha256={sig}"
+def payload(**run):
+    return {"action": "completed", "repository": {"full_name": "example/shop"},
+            "workflow_run": {"id": 5, "event": "push", "conclusion": "failure", "head_branch": "main",
+                             "head_sha": SHA, "head_repository": {"full_name": "example/shop"}, **run}}
 
 
-def make_settings(secret=WEBHOOK_SECRET, main_branch="main"):
-    s = MagicMock()
-    s.webhook.secret = secret
-    s.github.main_branch = main_branch
-    return s
+def test_signed_failure_is_queued_once(hook):
+    send, jobs = hook
+    assert send(payload()).json() == {"status": "queued"}
+    assert send(payload()).json() == {"status": "duplicate"}
+    assert send(payload(id=6)).json() == {"status": "duplicate"}
+    assert jobs == [(SHA, 5)]
 
 
-class TestSignatureValidation:
-    def setup_method(self):
-        self.queue = MagicMock(spec=EventQueue)
-        self.queue.size.return_value = 0
-        self.queue.put = AsyncMock()
-
-    def _make_client(self):
-        with patch("src.webhook.listener.get_settings", return_value=make_settings()):
-            app = create_app(self.queue)
-            return TestClient(app, raise_server_exceptions=True)
-
-    def test_valid_signature_accepted(self):
-        client = self._make_client()
-        payload = json.dumps({
-            "ref": "refs/heads/main",
-            "after": "abc123",
-        }).encode()
-        sig = _sign(payload, WEBHOOK_SECRET)
-
-        resp = client.post(
-            "/webhook/github",
-            content=payload,
-            headers={
-                "X-GitHub-Event": "push",
-                "X-Hub-Signature-256": sig,
-                "X-GitHub-Delivery": "test-delivery-1",
-                "Content-Type": "application/json",
-            },
-        )
-        assert resp.status_code == 200
-
-    def test_invalid_signature_rejected(self):
-        client = self._make_client()
-        payload = json.dumps({"ref": "refs/heads/main", "after": "abc"}).encode()
-        resp = client.post(
-            "/webhook/github",
-            content=payload,
-            headers={
-                "X-GitHub-Event": "push",
-                "X-Hub-Signature-256": "sha256=badhash",
-                "Content-Type": "application/json",
-            },
-        )
-        assert resp.status_code == 401
-
-    def test_missing_signature_rejected(self):
-        client = self._make_client()
-        payload = json.dumps({"ref": "refs/heads/main"}).encode()
-        resp = client.post(
-            "/webhook/github",
-            content=payload,
-            headers={"X-GitHub-Event": "push", "Content-Type": "application/json"},
-        )
-        assert resp.status_code == 401
-
-    def test_healthz_endpoint(self):
-        client = self._make_client()
-        resp = client.get("/healthz")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "ok"
+@pytest.mark.parametrize("signature", ["", "sha256=", "sha256=" + "0" * 64, "sha1=abc"])
+def test_bad_signature_is_rejected(hook, signature):
+    send, jobs = hook
+    assert send(payload(), signature).status_code == 401
+    assert jobs == []
 
 
-class TestEventFiltering:
-    def _settings(self):
-        return make_settings(main_branch="main")
+def test_signature_covers_the_body(hook):
+    send, jobs = hook
+    other = "sha256=" + hmac.new(SECRET.encode(), b"{}", hashlib.sha256).hexdigest()
+    assert send(payload(), other).status_code == 401
+    assert jobs == []
 
-    def test_push_to_main_accepted(self):
-        assert _should_process("push", {"ref": "refs/heads/main"}, self._settings())
 
-    def test_push_to_feature_rejected(self):
-        assert not _should_process(
-            "push", {"ref": "refs/heads/feature/foo"}, self._settings()
-        )
+@pytest.mark.parametrize("run", [
+    {"conclusion": "success"}, {"event": "pull_request"}, {"head_branch": "feature"},
+    {"head_repository": {"full_name": "stranger/shop"}}, {"head_repository": None},
+    {"head_sha": "--upload-pack=x"}, {"id": "5"},
+])
+def test_other_runs_are_ignored(hook, run):
+    send, jobs = hook
+    assert send(payload(**run)).json() == {"status": "ignored"}
+    assert jobs == []
 
-    def test_pr_opened_accepted(self):
-        assert _should_process(
-            "pull_request",
-            {"action": "opened", "pull_request": {"head": {"sha": "abc"}}},
-            self._settings(),
-        )
 
-    def test_pr_closed_rejected(self):
-        assert not _should_process(
-            "pull_request",
-            {"action": "closed", "pull_request": {}},
-            self._settings(),
-        )
+@pytest.mark.parametrize("body", [[], {}, {"workflow_run": 1}])
+def test_odd_payloads_are_ignored(hook, body):
+    assert hook[0](body).json() == {"status": "ignored"}
 
-    def test_workflow_run_completed_accepted(self):
-        assert _should_process(
-            "workflow_run",
-            {
-                "action": "completed",
-                "workflow_run": {"head_branch": "main", "conclusion": "failure"},
-            },
-            self._settings(),
-        )
 
-    def test_workflow_run_requested_rejected(self):
-        assert not _should_process(
-            "workflow_run",
-            {
-                "action": "requested",
-                "workflow_run": {"head_branch": "main"},
-            },
-            self._settings(),
-        )
+def test_not_json_and_too_large(hook):
+    assert hook[0](b"{").status_code == 400
+    assert hook[0](b" " * (MAX_BODY + 1)).status_code == 413
 
-    def test_check_run_failure_accepted(self):
-        assert _should_process(
-            "check_run",
-            {
-                "action": "completed",
-                "check_run": {"conclusion": "failure"},
-            },
-            self._settings(),
-        )
 
-    def test_check_run_success_rejected(self):
-        assert not _should_process(
-            "check_run",
-            {
-                "action": "completed",
-                "check_run": {"conclusion": "success"},
-            },
-            self._settings(),
-        )
-
-    def test_unsupported_event_type_rejected(self):
-        assert not _should_process("star", {"action": "created"}, self._settings())
+def test_short_secret_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        create_app(make_settings(tmp_path), "", Ledger(":memory:"), print)
