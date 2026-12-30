@@ -28,7 +28,8 @@ masked). Read it with `python -m release_closure log`.
 
 ## Run the demo
 
-Needs Python 3.12+ and git. It uses a fake model and a local repository; no network or keys.
+Needs Python 3.12+, git and a virtual environment (the agent hides user-level packages from the tests
+it runs). It uses a fake model and a local repository; no network or keys.
 
     pip install -r requirements-dev.txt
     python -m demo      # one build gets fixed, one hostile log is refused and escalated
